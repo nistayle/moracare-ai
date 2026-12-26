@@ -2,14 +2,17 @@ import type {
   Ticket,
   TicketStatus,
   TicketTimeline,
-  Technician,
 } from "@/types/ticket";
+import type { Technician } from "@/types/technician";
 
 export interface CreateTicketInput {
   customerId: string;
+  customerReference: string;
+  serviceType: "MyRepublic Fiber" | "MyRepublic Air";
   issueCategory: string;
   description: string;
   priority?: "Normal" | "Tinggi";
+  incidentId?: string;
 }
 
 function timestamp(now: Date) {
@@ -44,6 +47,79 @@ function timelineEntry(
   };
 }
 
+const allowedTransitions: Record<TicketStatus, TicketStatus[]> = {
+  "Report Received": ["Diagnosis in Progress"],
+  "Diagnosis in Progress": ["Incident Verification", "Ticket Escalated"],
+  "Incident Verification": ["Ticket Escalated"],
+  "Ticket Escalated": ["Technician Scheduled"],
+  "Technician Scheduled": ["Technician On Progress"],
+  "Technician On Progress": ["Resolution Pending Confirmation"],
+  "Resolution Pending Confirmation": ["Technician On Progress"],
+  Resolved: [],
+};
+
+export function transitionTicket(
+  ticket: Ticket,
+  nextStatus: TicketStatus,
+  description: string,
+  now = new Date(),
+): Ticket {
+  if (
+    nextStatus === "Resolved" ||
+    !allowedTransitions[ticket.status]?.includes(nextStatus)
+  ) {
+    return ticket;
+  }
+
+  const updatedAt = timestamp(now);
+  return {
+    ...ticket,
+    status: nextStatus,
+    updatedAt,
+    lastUpdate: updatedAt,
+    timeline: [
+      ...ticket.timeline,
+      timelineEntry(nextStatus, description, now),
+    ],
+  };
+}
+
+export function startDiagnosis(ticket: Ticket, now = new Date()) {
+  return transitionTicket(
+    ticket,
+    "Diagnosis in Progress",
+    "Diagnosa laporan mulai dilakukan.",
+    now,
+  );
+}
+
+export function verifyIncident(
+  ticket: Ticket,
+  incidentId: string,
+  now = new Date(),
+) {
+  const transitioned = transitionTicket(
+    ticket,
+    "Incident Verification",
+    `Pencocokan insiden area dilakukan (${incidentId}).`,
+    now,
+  );
+  if (transitioned === ticket) return ticket;
+  return {
+    ...transitioned,
+    incidentId,
+  };
+}
+
+export function escalateTicket(ticket: Ticket, now = new Date()) {
+  return transitionTicket(
+    ticket,
+    "Ticket Escalated",
+    "Laporan diteruskan ke tim teknis.",
+    now,
+  );
+}
+
 export function createTicket(
   input: CreateTicketInput,
   now = new Date(),
@@ -53,21 +129,21 @@ export function createTicket(
   return {
     id: generateTicketId(now, randomValue),
     customerId: input.customerId,
+    customerReference: input.customerReference,
+    serviceType: input.serviceType,
     issueCategory: input.issueCategory,
     description: input.description,
     priority: input.priority ?? "Normal",
-    status: "Ticket Created",
+    status: "Report Received",
+    incidentId: input.incidentId,
+    reportTime: createdAt,
+    lastUpdate: createdAt,
     createdAt,
     updatedAt: createdAt,
     timeline: [
       timelineEntry(
         "Report Received",
         "Laporan gangguan diterima.",
-        now,
-      ),
-      timelineEntry(
-        "Ticket Created",
-        "Tiket laporan berhasil dibuat.",
         now,
       ),
     ],
@@ -80,8 +156,8 @@ export function assignTechnician(
   now = new Date(),
 ): Ticket {
   if (
-    ticket.status !== "Ticket Created" &&
-    ticket.status !== "In Progress"
+    ticket.status !== "Incident Verification" &&
+    ticket.status !== "Ticket Escalated"
   ) {
     return ticket;
   }
@@ -89,18 +165,31 @@ export function assignTechnician(
   const updatedAt = timestamp(now);
   return {
     ...ticket,
-    status: "Technician Assigned",
+    status: "Technician Scheduled",
     updatedAt,
+    lastUpdate: updatedAt,
     technician,
     timeline: [
       ...ticket.timeline,
       timelineEntry(
-        "Technician Assigned",
-        `${technician.name} ditugaskan untuk memeriksa layanan.`,
+        "Technician Scheduled",
+        `${technician.name} dijadwalkan untuk memeriksa layanan.`,
         now,
       ),
     ],
   };
+}
+
+export function startTechnicianProgress(
+  ticket: Ticket,
+  now = new Date(),
+): Ticket {
+  return transitionTicket(
+    ticket,
+    "Technician On Progress",
+    "Teknisi memulai pemeriksaan dan penanganan.",
+    now,
+  );
 }
 
 export function markServiceRestored(
@@ -108,8 +197,7 @@ export function markServiceRestored(
   now = new Date(),
 ): Ticket {
   if (
-    ticket.status !== "In Progress" &&
-    ticket.status !== "Technician Assigned"
+    ticket.status !== "Technician On Progress"
   ) {
     return ticket;
   }
@@ -117,19 +205,15 @@ export function markServiceRestored(
   const updatedAt = timestamp(now);
   return {
     ...ticket,
-    status: "Service Restored",
+    status: "Resolution Pending Confirmation",
     updatedAt,
+    lastUpdate: updatedAt,
     customerConfirmation: "pending",
     timeline: [
       ...ticket.timeline,
       timelineEntry(
-        "Service Restored",
+        "Resolution Pending Confirmation",
         "Pembaruan pemulihan layanan diterima.",
-        now,
-      ),
-      timelineEntry(
-        "Customer Confirmation",
-        "Menunggu konfirmasi pelanggan.",
         now,
       ),
     ],
@@ -141,7 +225,7 @@ export function confirmResolution(
   now = new Date(),
 ): Ticket {
   if (
-    ticket.status !== "Service Restored" ||
+    ticket.status !== "Resolution Pending Confirmation" ||
     ticket.customerConfirmation !== "pending"
   ) {
     return ticket;
@@ -152,7 +236,9 @@ export function confirmResolution(
     ...ticket,
     status: "Resolved",
     updatedAt,
+    lastUpdate: updatedAt,
     customerConfirmation: "confirmed",
+    confirmationTimestamp: updatedAt,
     timeline: [
       ...ticket.timeline,
       timelineEntry(
@@ -168,20 +254,22 @@ export function reportUnresolved(
   ticket: Ticket,
   now = new Date(),
 ): Ticket {
-  if (ticket.status !== "Service Restored") {
+  if (ticket.status !== "Resolution Pending Confirmation") {
     return ticket;
   }
 
   const updatedAt = timestamp(now);
   return {
     ...ticket,
-    status: "In Progress",
+    status: "Technician On Progress",
     updatedAt,
+    lastUpdate: updatedAt,
     customerConfirmation: "rejected",
+    confirmationTimestamp: updatedAt,
     timeline: [
       ...ticket.timeline,
       timelineEntry(
-        "In Progress",
+        "Technician On Progress",
         "Pelanggan menyatakan masalah belum selesai; pemeriksaan dilanjutkan.",
         now,
       ),
@@ -203,6 +291,7 @@ export function addFeedback(
     ...ticket,
     feedback,
     updatedAt,
+    lastUpdate: updatedAt,
     timeline: [
       ...ticket.timeline,
       timelineEntry(

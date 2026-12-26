@@ -83,8 +83,6 @@ export function ChatLayout() {
             key={journey.resetVersion}
             ticket={journey.ticket}
             onCreateTicket={journey.createNewTicket}
-            onAssignTechnician={journey.assign}
-            onRestoreService={journey.restore}
             onConfirmResolution={journey.confirm}
             onReportUnresolved={journey.unresolved}
             onSubmitFeedback={journey.feedback}
@@ -96,6 +94,8 @@ export function ChatLayout() {
             <TicketPanel
               ticket={journey.ticket}
               onAssignTechnician={journey.assign}
+              onStartTechnicianProgress={journey.startProgress}
+              onAdvanceTicket={journey.advance}
               onRestoreService={journey.restore}
               onConfirmResolution={journey.confirm}
               onReportUnresolved={journey.unresolved}
@@ -133,6 +133,8 @@ export function ChatLayout() {
                 <TicketPanel
                   ticket={journey.ticket}
                   onAssignTechnician={journey.assign}
+                  onStartTechnicianProgress={journey.startProgress}
+                  onAdvanceTicket={journey.advance}
                   onRestoreService={journey.restore}
                   onConfirmResolution={journey.confirm}
                   onReportUnresolved={journey.unresolved}

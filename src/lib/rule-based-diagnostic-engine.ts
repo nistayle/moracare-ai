@@ -37,6 +37,28 @@ const SLOW_TERMS = [
   "koneksi sering",
 ];
 
+const UNSTABLE_TERMS = [
+  "sering terputus",
+  "putus-putus",
+  "koneksi sering",
+  "tidak stabil",
+  "fluktuatif",
+];
+
+const ROUTER_TERMS = [
+  "router",
+  "modem",
+  "lampu los",
+  "los merah",
+  "lampu router",
+];
+
+const OTHER_TERMS = [
+  "masalah lain",
+  "lainnya",
+  "bukan internet",
+];
+
 const UNAVAILABLE_TERMS = [
   "internet mati",
   "internet tidak ada",
@@ -129,8 +151,20 @@ export class RuleBasedDiagnosticEngine implements DiagnosticEngine {
       return "wifi_issue";
     }
 
+    if (includesAny(normalized, UNSTABLE_TERMS)) {
+      return "unstable_connection";
+    }
+
     if (includesAny(normalized, SLOW_TERMS)) {
       return "slow_internet";
+    }
+
+    if (includesAny(normalized, ROUTER_TERMS)) {
+      return "router_modem_issue";
+    }
+
+    if (includesAny(normalized, OTHER_TERMS)) {
+      return "other_issue";
     }
 
     if (includesAny(normalized, UNAVAILABLE_TERMS)) {
@@ -156,6 +190,9 @@ export class RuleBasedDiagnosticEngine implements DiagnosticEngine {
     if (context.stage === "awaiting_scope") {
       if (includesAny(normalized, ALL_DEVICE_TERMS)) {
         if (context.category === "slow_internet") {
+          return this.askConnectionType(context);
+        }
+        if (context.category === "unstable_connection") {
           return this.askReboot(context);
         }
         return this.askRouterState(context, "all");
@@ -180,6 +217,136 @@ export class RuleBasedDiagnosticEngine implements DiagnosticEngine {
       const category = this.classify(normalized);
       if (category !== "unknown_issue") {
         return this.startDiagnosis(context, category);
+      }
+    }
+
+    if (context.stage === "awaiting_router_power") {
+      if (includesAny(normalized, ONE_DEVICE_TERMS)) {
+        return this.askDeviceRestart(context, "one");
+      }
+
+      if (
+        normalized.includes("mati") ||
+        normalized.includes("tidak menyala") ||
+        normalized.includes("belum menyala")
+      ) {
+        return buildResult(
+          withStage(context, "awaiting_router_power", {
+            attempts: context.attempts + 1,
+          }),
+          "router_modem_issue",
+          "Pastikan kabel daya modem/router terpasang dengan baik, lalu tekan tombol daya. Setelah menyala, apakah lampu indikator terlihat normal?",
+          ["Sudah menyala", "Masih mati"],
+        );
+      }
+
+      if (
+        normalized.includes("menyala") ||
+        normalized.includes("sudah") ||
+        normalized.includes("normal")
+      ) {
+        return this.askIndicator(context);
+      }
+
+      if (
+        normalized.includes("belum tahu") ||
+        normalized.includes("tidak tahu")
+      ) {
+        return buildResult(
+          context,
+          "router_modem_issue",
+          "Pastikan modem/router terhubung ke daya. Apakah perangkat sudah menyala?",
+          ["Router menyala", "Router mati"],
+        );
+      }
+    }
+
+    if (context.stage === "awaiting_indicator") {
+      if (
+        normalized.includes("merah") ||
+        normalized.includes("berkedip") ||
+        normalized.includes("tidak normal")
+      ) {
+        return this.recommendTicket(context);
+      }
+
+      if (
+        normalized.includes("normal") ||
+        normalized.includes("hijau") ||
+        normalized.includes("tidak merah")
+      ) {
+        return this.askOtherDevices(context);
+      }
+
+      if (
+        normalized.includes("belum tahu") ||
+        normalized.includes("tidak tahu")
+      ) {
+        return buildResult(
+          context,
+          "router_modem_issue",
+          "Periksa lampu LOS pada router. Lampu hijau atau normal biasanya menunjukkan jalur layanan baik.",
+          ["Lampu normal", "Lampu merah atau berkedip"],
+        );
+      }
+    }
+
+    if (context.stage === "awaiting_other_devices") {
+      if (includesAny(normalized, ALL_DEVICE_TERMS)) {
+        return this.askReboot(context);
+      }
+
+      if (includesAny(normalized, ONE_DEVICE_TERMS)) {
+        return this.askDeviceRestart(context, "one");
+      }
+
+      if (
+        normalized.includes("belum tahu") ||
+        normalized.includes("tidak tahu")
+      ) {
+        return buildResult(
+          context,
+          context.category ?? "internet_unavailable",
+          "Silakan periksa perangkat lain. Apakah semua perangkat mengalami kendala yang sama?",
+          ["Semua perangkat", "Hanya satu perangkat"],
+        );
+      }
+    }
+
+    if (context.stage === "awaiting_connection_type") {
+      if (
+        normalized.includes("wifi") ||
+        normalized.includes("wi-fi") ||
+        normalized.includes("nirkabel")
+      ) {
+        return this.askReboot(context);
+      }
+
+      if (
+        normalized.includes("kabel") ||
+        normalized.includes("lan") ||
+        normalized.includes("wired")
+      ) {
+        return buildResult(
+          withStage(context, "awaiting_reboot_result", {
+            attempts: context.attempts + 1,
+          }),
+          "slow_internet",
+          "Pastikan kabel LAN terpasang kencang pada router dan perangkat. Setelah itu, coba ulangi tes kecepatan. Apakah kondisi sudah membaik?",
+          ["Sudah normal", "Masih bermasalah"],
+        );
+      }
+
+      if (
+        normalized.includes("belum tahu") ||
+        normalized.includes("tidak tahu")
+      ) {
+        return buildResult(
+          context,
+          "slow_internet",
+          "Pilih koneksi yang digunakan saat internet terasa lambat.",
+          ["WiFi", "Kabel LAN"],
+        );
       }
     }
 
@@ -332,6 +499,13 @@ export class RuleBasedDiagnosticEngine implements DiagnosticEngine {
       );
     }
 
+    if (context.stage === "awaiting_unstable_detail") {
+      const category = this.classify(normalized);
+      if (category !== "unknown_issue") {
+        return this.startDiagnosis(context, category);
+      }
+    }
+
     if (context.stage === "ticket_recommended") {
       if (
         normalized.includes("panduan") ||
@@ -424,10 +598,10 @@ export class RuleBasedDiagnosticEngine implements DiagnosticEngine {
 
     if (category === "internet_unavailable") {
       return buildResult(
-        withStage(nextContext, "awaiting_scope"),
+        withStage(nextContext, "awaiting_router_power"),
         category,
-        "Baik, saya bantu periksa. Apakah semua perangkat tidak bisa terhubung ke internet?",
-        ["Semua perangkat", "Hanya satu perangkat", "Belum tahu"],
+        "Baik, saya bantu periksa. Apakah modem atau router sudah menyala?",
+        ["Router menyala", "Router mati", "Belum tahu"],
       );
     }
 
@@ -437,6 +611,38 @@ export class RuleBasedDiagnosticEngine implements DiagnosticEngine {
         category,
         "Saya bantu identifikasi kendalanya. Apakah koneksi lambat terjadi pada semua perangkat?",
         ["Semua perangkat", "Hanya satu perangkat", "Belum tahu"],
+      );
+    }
+
+    if (category === "unstable_connection") {
+      return buildResult(
+        withStage(nextContext, "awaiting_scope"),
+        category,
+        "Saya bantu periksa kestabilan koneksi. Apakah putus-putus terjadi pada semua perangkat?",
+        ["Semua perangkat", "Hanya satu perangkat", "Belum tahu"],
+      );
+    }
+
+    if (category === "router_modem_issue") {
+      return buildResult(
+        withStage(nextContext, "awaiting_router_power"),
+        category,
+        "Mari kita periksa router/modem. Apakah perangkat sudah menyala?",
+        ["Router menyala", "Router mati", "Belum tahu"],
+      );
+    }
+
+    if (category === "other_issue") {
+      return buildResult(
+        withStage(nextContext, "awaiting_unknown_detail"),
+        category,
+        "Silakan jelaskan masalah yang terjadi secara singkat. Pilih kondisi yang paling mendekati:",
+        [
+          "Internet mati",
+          "Internet lambat",
+          "Koneksi sering terputus",
+          "Router atau modem bermasalah",
+        ],
       );
     }
 
@@ -502,6 +708,45 @@ export class RuleBasedDiagnosticEngine implements DiagnosticEngine {
       context.category ?? "internet_unavailable",
       "Matikan router dari sumber listrik selama 30 detik, lalu nyalakan kembali. Setelah lampu stabil, coba akses internet. Apakah sudah normal?",
       ["Sudah normal", "Masih bermasalah"],
+    );
+  }
+
+  private askIndicator(context: DiagnosticContext): DiagnosticResult {
+    const nextContext = withStage(context, "awaiting_indicator", {
+      attempts: context.attempts + 1,
+    });
+
+    return buildResult(
+      nextContext,
+      context.category ?? "router_modem_issue",
+      "Periksa lampu indikator pada router/modem. Apakah lampu LOS berwarna hijau atau normal?",
+      ["Lampu normal", "Lampu merah atau berkedip", "Belum tahu"],
+    );
+  }
+
+  private askOtherDevices(context: DiagnosticContext): DiagnosticResult {
+    const nextContext = withStage(context, "awaiting_other_devices", {
+      attempts: context.attempts + 1,
+    });
+
+    return buildResult(
+      nextContext,
+      context.category ?? "internet_unavailable",
+      "Apakah semua perangkat mengalami kendala yang sama?",
+      ["Semua perangkat", "Hanya satu perangkat", "Belum tahu"],
+    );
+  }
+
+  private askConnectionType(context: DiagnosticContext): DiagnosticResult {
+    const nextContext = withStage(context, "awaiting_connection_type", {
+      attempts: context.attempts + 1,
+    });
+
+    return buildResult(
+      nextContext,
+      "slow_internet",
+      "Apakah internet lambat terjadi melalui WiFi atau kabel LAN?",
+      ["WiFi", "Kabel LAN", "Belum tahu"],
     );
   }
 

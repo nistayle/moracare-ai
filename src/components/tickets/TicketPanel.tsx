@@ -1,4 +1,5 @@
 import {
+  CalendarDays,
   CheckCircle2,
   Clock3,
   MapPin,
@@ -7,31 +8,25 @@ import {
   UserRound,
 } from "lucide-react";
 import { demoCustomer } from "@/lib/mock-data";
-import type { Ticket, TicketStatus } from "@/types/ticket";
+import { ticketStatusLabels } from "@/lib/ticket-status";
+import type { Ticket } from "@/types/ticket";
 
 interface TicketPanelProps {
   ticket: Ticket | null;
   onAssignTechnician: () => void;
+  onStartTechnicianProgress: () => void;
+  onAdvanceTicket: () => void;
   onRestoreService: () => void;
   onConfirmResolution: () => void;
   onReportUnresolved: () => void;
   onReset: () => void;
 }
 
-const statusLabels: Record<TicketStatus, string> = {
-  "Report Received": "Laporan diterima",
-  Diagnosing: "Sedang didiagnosa",
-  "Ticket Created": "Tiket dibuat",
-  "In Progress": "Dalam penanganan",
-  "Technician Assigned": "Teknisi ditugaskan",
-  "Service Restored": "Menunggu konfirmasi",
-  "Customer Confirmation": "Konfirmasi pelanggan",
-  Resolved: "Selesai",
-};
-
 export function TicketPanel({
   ticket,
   onAssignTechnician,
+  onStartTechnicianProgress,
+  onAdvanceTicket,
   onRestoreService,
   onConfirmResolution,
   onReportUnresolved,
@@ -94,9 +89,25 @@ export function TicketPanel({
         <p className="mt-3 text-sm leading-6 text-slate-600">
           {ticket.description}
         </p>
-        <div className="mt-4 flex items-center gap-2 text-xs text-slate-500">
-          <Clock3 size={14} />
-          Dibuat {ticket.createdAt}
+        <div className="mt-4 grid gap-2 text-xs text-slate-500">
+          <div className="flex items-center gap-2">
+            <Clock3 size={14} />
+            Dilaporkan {ticket.reportTime}
+          </div>
+          <div className="flex items-center gap-2">
+            <Clock3 size={14} />
+            Pembaruan terakhir {ticket.lastUpdate}
+          </div>
+          <div className="flex items-center gap-2">
+            <CalendarDays size={14} />
+            {ticket.serviceType} • Ref {ticket.customerReference}
+          </div>
+          {ticket.incidentId && (
+            <div className="flex items-center gap-2">
+              <TicketCheck size={14} />
+              Insiden simulasi {ticket.incidentId}
+            </div>
+          )}
         </div>
       </div>
 
@@ -104,7 +115,7 @@ export function TicketPanel({
         <div className="mb-3 flex items-center justify-between">
           <h3 className="text-sm font-bold text-slate-900">Status terkini</h3>
           <span className="text-xs font-semibold text-emerald-700">
-            {statusLabels[ticket.status]}
+            {ticketStatusLabels[ticket.status]}
           </span>
         </div>
         <div className="space-y-0">
@@ -145,6 +156,23 @@ export function TicketPanel({
           <p className="mt-1 text-xs text-slate-500">
             {ticket.technician.specialty}
           </p>
+          <div className="mt-3 rounded-xl bg-white p-3">
+            <p className="text-xs font-semibold text-slate-700">
+              {ticket.technician.visitStatus}
+            </p>
+            {ticket.technician.appointmentDate &&
+              ticket.technician.appointmentTime && (
+                <p className="mt-1 text-xs text-slate-500">
+                  {ticket.technician.appointmentDate} •{" "}
+                  {ticket.technician.appointmentTime}
+                </p>
+              )}
+            {ticket.technician.lastStatusUpdate && (
+              <p className="mt-2 text-xs leading-5 text-slate-500">
+                {ticket.technician.lastStatusUpdate}
+              </p>
+            )}
+          </div>
           <div className="mt-3 flex items-center gap-2 text-xs text-slate-500">
             <MapPin size={14} />
             Area layanan Bekasi
@@ -157,8 +185,18 @@ export function TicketPanel({
           Simulasi layanan
         </p>
         <div className="mt-3 flex flex-col gap-2">
-          {(ticket.status === "Ticket Created" ||
-            ticket.status === "In Progress") && (
+          {(ticket.status === "Report Received" ||
+            ticket.status === "Diagnosis in Progress" ||
+            ticket.status === "Incident Verification") && (
+            <button
+              type="button"
+              onClick={onAdvanceTicket}
+              className="rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
+            >
+              Lanjutkan tahap demo
+            </button>
+          )}
+          {ticket.status === "Ticket Escalated" && (
             <button
               type="button"
               onClick={onAssignTechnician}
@@ -167,8 +205,16 @@ export function TicketPanel({
               Tugaskan teknisi
             </button>
           )}
-          {(ticket.status === "In Progress" ||
-            ticket.status === "Technician Assigned") && (
+          {ticket.status === "Technician Scheduled" && (
+            <button
+              type="button"
+              onClick={onStartTechnicianProgress}
+              className="rounded-xl bg-[#16A34A] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#15803D]"
+            >
+              Mulai progres teknisi
+            </button>
+          )}
+          {ticket.status === "Technician On Progress" && (
             <button
               type="button"
               onClick={onRestoreService}
@@ -177,7 +223,7 @@ export function TicketPanel({
               Simulasikan pemulihan
             </button>
           )}
-          {ticket.status === "Service Restored" && (
+          {ticket.status === "Resolution Pending Confirmation" && (
             <>
               <button
                 type="button"
@@ -199,6 +245,11 @@ export function TicketPanel({
           {ticket.status === "Resolved" && (
             <div className="rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
               Tiket diselesaikan setelah konfirmasi pelanggan.
+              {ticket.confirmationTimestamp && (
+                <p className="mt-1 text-xs text-emerald-700">
+                  Dikonfirmasi {ticket.confirmationTimestamp}
+                </p>
+              )}
             </div>
           )}
           <button

@@ -2,16 +2,33 @@
 
 import { CheckCheck, Paperclip, Send } from "lucide-react";
 import { FormEvent, useEffect, useRef, useState } from "react";
+import { IncidentCardMessage } from "@/components/chat/IncidentCardMessage";
 import { TypingIndicator } from "@/components/chat/TypingIndicator";
+import { mockIncidentService } from "@/lib/incident-service";
+import { demoIncidents } from "@/lib/mock-data/incidents";
+import { TicketSelectionMessage } from "@/components/chat/TicketSelectionMessage";
+import { TicketTrackingMessage } from "@/components/chat/TicketTrackingMessage";
+import { TechnicianCardMessage } from "@/components/chat/TechnicianCardMessage";
 import { ruleBasedDiagnosticEngine } from "@/lib/rule-based-diagnostic-engine";
 import type { Message } from "@/types/chat";
 import type { DiagnosticContext } from "@/types/diagnosis";
 import type { Ticket, TicketStatus } from "@/types/ticket";
 
-const initialQuickReplies = [
-  "Semua perangkat",
-  "Hanya satu perangkat",
-  "Belum tahu",
+const menuQuickReplies = [
+  "Laporkan Masalah Internet",
+  "Lacak Tiket Saya",
+  "Cek Insiden Area",
+  "Hubungi Customer Service",
+];
+
+const serviceQuickReplies = ["MyRepublic Fiber", "MyRepublic Air"];
+
+const issueQuickReplies = [
+  "Internet mati",
+  "Internet lambat",
+  "Koneksi sering terputus",
+  "Router atau modem bermasalah",
+  "Masalah lain",
 ];
 
 const initialDiagnosticContext: DiagnosticContext = {
@@ -56,62 +73,71 @@ const initialMessages: Message[] = [
     timestamp: "08:41",
     messageType: "text",
   },
+  {
+    id: "sample-technician",
+    conversationId: "demo-conversation",
+    sender: "assistant",
+    content: "Informasi teknisi tersedia.",
+    timestamp: "10:18",
+    messageType: "technician-card",
+    ticketId: "MR-20261226-1208",
+  },
 ];
 
 interface ChatWindowProps {
   ticket: Ticket | null;
-  onCreateTicket: (issueCategory: string, description: string) => void;
-  onAssignTechnician: () => void;
-  onRestoreService: () => void;
+  onCreateTicket: (
+    issueCategory: string,
+    description: string,
+    serviceType: "MyRepublic Fiber" | "MyRepublic Air",
+  ) => void;
   onConfirmResolution: () => void;
   onReportUnresolved: () => void;
   onSubmitFeedback: (feedback: string) => void;
 }
 
+type ChatStage =
+  | "menu"
+  | "service-selection"
+  | "diagnosis"
+  | "ticket-tracking";
+
 const statusReplies: Partial<Record<TicketStatus, string[]>> = {
-  "Ticket Created": ["Simulasikan penugasan", "Cek Status Tiket"],
-  "In Progress": [
-    "Simulasikan penugasan",
-    "Simulasikan pemulihan",
-    "Cek Status Tiket",
+  "Report Received": ["Cek Status Tiket"],
+  "Diagnosis in Progress": ["Cek Status Tiket"],
+  "Incident Verification": ["Cek Status Tiket"],
+  "Ticket Escalated": ["Cek Status Tiket"],
+  "Technician Scheduled": ["Cek Status Tiket"],
+  "Technician On Progress": ["Cek Status Tiket"],
+  "Resolution Pending Confirmation": [
+    "Ya, sudah normal",
+    "Belum, masih bermasalah",
   ],
-  "Technician Assigned": ["Simulasikan pemulihan", "Cek Status Tiket"],
-  "Service Restored": ["Ya, sudah normal", "Belum, masih bermasalah"],
   Resolved: ["Puasan", "Cukup puas", "Tidak puas"],
 };
 
 const statusMessage: Partial<Record<TicketStatus, string>> = {
-  "Ticket Created":
-    "Tiket laporan berhasil dibuat. Tim teknis dapat mulai meninjau kondisi layanan.",
-  "In Progress":
-    "Masalah belum selesai. Tiket kembali ditinjau oleh tim teknis.",
-  "Technician Assigned":
-    "Teknisi telah ditugaskan untuk memeriksa layanan Anda.",
-  "Service Restored":
+  "Report Received":
+    "Laporan Anda telah diterima dan masuk ke perjalanan layanan.",
+  "Diagnosis in Progress":
+    "Diagnosa laporan sedang dilakukan.",
+  "Incident Verification":
+    "Laporan Anda sedang dicocokkan dengan informasi insiden simulasi.",
+  "Ticket Escalated":
+    "Laporan Anda telah diteruskan ke tim teknis.",
+  "Technician Scheduled":
+    "Kunjungan teknisi telah dijadwalkan.",
+  "Technician On Progress":
+    "Teknisi sedang melakukan pemeriksaan dan penanganan.",
+  "Resolution Pending Confirmation":
     "Kami menerima pembaruan bahwa layanan telah dipulihkan. Apakah koneksi internet sudah kembali normal?",
   Resolved:
     "Terima kasih. Tiket diselesaikan setelah Anda mengonfirmasi koneksi sudah normal.",
 };
 
-function statusText(ticket: Ticket) {
-  const labels: Record<TicketStatus, string> = {
-    "Report Received": "Laporan diterima",
-    Diagnosing: "Sedang didiagnosa",
-    "Ticket Created": "Tiket dibuat",
-    "In Progress": "Dalam penanganan",
-    "Technician Assigned": "Teknisi ditugaskan",
-    "Service Restored": "Menunggu konfirmasi pelanggan",
-    "Customer Confirmation": "Menunggu konfirmasi pelanggan",
-    Resolved: "Selesai",
-  };
-  return `${ticket.id} — ${labels[ticket.status]}. Pembaruan terakhir: ${ticket.updatedAt}.`;
-}
-
 export function ChatWindow({
   ticket,
   onCreateTicket,
-  onAssignTechnician,
-  onRestoreService,
   onConfirmResolution,
   onReportUnresolved,
   onSubmitFeedback,
@@ -119,13 +145,18 @@ export function ChatWindow({
   const [messages, setMessages] = useState(initialMessages);
   const [draft, setDraft] = useState("");
   const [isTyping, setIsTyping] = useState(false);
+  const [chatStage, setChatStage] = useState<ChatStage>("menu");
+  const [selectedService, setSelectedService] = useState<
+    "MyRepublic Fiber" | "MyRepublic Air" | null
+  >(null);
   const [diagnosticContext, setDiagnosticContext] = useState(
     initialDiagnosticContext,
   );
-  const [quickReplies, setQuickReplies] = useState(initialQuickReplies);
+  const [quickReplies, setQuickReplies] = useState(menuQuickReplies);
   const scrollAnchorRef = useRef<HTMLDivElement>(null);
   const replyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const previousTicketStatusRef = useRef(ticket?.status);
+  const previousTicketIdRef = useRef(ticket?.id);
 
   useEffect(() => {
     scrollAnchorRef.current?.scrollIntoView({ behavior: "smooth" });
@@ -161,6 +192,28 @@ export function ChatWindow({
         ]);
       }
 
+      if (
+        ticket.technician &&
+        (ticket.status === "Technician Scheduled" ||
+          ticket.status === "Technician On Progress")
+      ) {
+        setMessages((current) => [
+          ...current,
+          {
+            id: `technician-card-${ticket.id}-${Date.now()}`,
+            conversationId: "demo-conversation",
+            sender: "assistant",
+            content: "Informasi teknisi tersedia.",
+            timestamp: new Date().toLocaleTimeString("id-ID", {
+              hour: "2-digit",
+              minute: "2-digit",
+            }),
+            messageType: "technician-card",
+            ticketId: ticket.id,
+          },
+        ]);
+      }
+
       if (statusReplies[ticket.status]) {
         setQuickReplies(statusReplies[ticket.status] ?? []);
       }
@@ -168,6 +221,132 @@ export function ChatWindow({
 
     return () => clearTimeout(timer);
   }, [ticket]);
+
+  useEffect(() => {
+    if (!ticket) return;
+    if (previousTicketIdRef.current === ticket.id) return;
+
+    previousTicketIdRef.current = ticket.id;
+    const timer = setTimeout(() => {
+      setMessages((current) => [
+        ...current,
+        {
+          id: `ticket-tracker-${ticket.id}-${Date.now()}`,
+          conversationId: "demo-conversation",
+          sender: "assistant",
+          content: "Perjalanan tiket tersedia.",
+          timestamp: new Date().toLocaleTimeString("id-ID", {
+            hour: "2-digit",
+            minute: "2-digit",
+          }),
+          messageType: "ticket-tracker",
+          ticketId: ticket.id,
+        },
+      ]);
+      setChatStage("ticket-tracking");
+      setQuickReplies(["Cek Status Tiket", "Laporkan Masalah Internet"]);
+    }, 0);
+
+    return () => clearTimeout(timer);
+  }, [ticket]);
+
+  const appendAssistantText = (content: string) => {
+    setMessages((current) => [
+      ...current,
+      {
+        id: `assistant-${Date.now()}`,
+        conversationId: "demo-conversation",
+        sender: "assistant",
+        content,
+        timestamp: new Date().toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        messageType: "text",
+      },
+    ]);
+  };
+
+  const appendTicketSelection = () => {
+    if (!ticket) {
+      appendAssistantText(
+        "Belum ada tiket aktif. Silakan laporkan masalah internet terlebih dahulu.",
+      );
+      return;
+    }
+
+    setMessages((current) => [
+      ...current,
+      {
+        id: `ticket-selection-${ticket.id}-${Date.now()}`,
+        conversationId: "demo-conversation",
+        sender: "assistant",
+        content: "Pilih tiket untuk dilacak.",
+        timestamp: new Date().toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        messageType: "ticket-selection",
+        ticketId: ticket.id,
+      },
+    ]);
+  };
+
+  const appendTicketTracker = () => {
+    if (!ticket) {
+      appendAssistantText(
+        "Belum ada tiket aktif. Silakan laporkan masalah internet terlebih dahulu.",
+      );
+      return;
+    }
+
+    setMessages((current) => [
+      ...current,
+      {
+        id: `ticket-tracker-${ticket.id}-${Date.now()}`,
+        conversationId: "demo-conversation",
+        sender: "assistant",
+        content: "Perjalanan tiket tersedia.",
+        timestamp: new Date().toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        messageType: "ticket-tracker",
+        ticketId: ticket.id,
+      },
+    ]);
+  };
+
+  const appendIncidentCard = () => {
+    const incident = mockIncidentService.findMatch({
+      area: "Semarang Demo Area",
+      serviceType: selectedService ?? "MyRepublic Fiber",
+      issueCategory: "Koneksi Internet",
+    });
+
+    if (!incident) {
+      appendAssistantText(
+        "Belum ada insiden terverifikasi untuk layanan dan area ini pada data simulasi.",
+      );
+      return;
+    }
+
+    setMessages((current) => [
+      ...current,
+      {
+        id: `incident-${incident.id}-${Date.now()}`,
+        conversationId: "demo-conversation",
+        sender: "assistant",
+        content: "Insiden area simulasi tersedia.",
+        timestamp: new Date().toLocaleTimeString("id-ID", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+        messageType: "incident-card",
+        incidentId: incident.id,
+      },
+    ]);
+  };
 
   const sendMessage = (content: string) => {
     const trimmedContent = content.trim();
@@ -195,47 +374,98 @@ export function ChatWindow({
     replyTimerRef.current = setTimeout(() => {
       const normalized = trimmedContent.toLowerCase();
 
-      if (normalized === "buat tiket") {
-        onCreateTicket(
-          "Koneksi Internet",
-          "Panduan dasar belum mengatasi kendala internet.",
+      if (
+        normalized === "laporkan masalah internet" ||
+        normalized === "laporkan gangguan"
+      ) {
+        setChatStage("service-selection");
+        setSelectedService(null);
+        setQuickReplies(serviceQuickReplies);
+        appendAssistantText(
+          "Pilih jenis layanan yang mengalami kendala.",
         );
         setIsTyping(false);
         return;
       }
 
-      if (
-        normalized.includes("cek status") ||
-        normalized.includes("status tiket")
-      ) {
-        setMessages((current) => [
-          ...current,
-          {
-            id: `status-${Date.now()}`,
-            conversationId: "demo-conversation",
-            sender: "assistant",
-            content: ticket
-              ? statusText(ticket)
-              : "Belum ada tiket aktif. Silakan lakukan diagnosa terlebih dahulu.",
-            timestamp: new Date().toLocaleTimeString("id-ID", {
-              hour: "2-digit",
-              minute: "2-digit",
-            }),
-            messageType: "text",
-          },
-        ]);
+      if (normalized === "lacak tiket saya") {
+        appendTicketSelection();
+        setChatStage("ticket-tracking");
+        setQuickReplies(["Cek Status Tiket", "Laporkan Masalah Internet"]);
         setIsTyping(false);
         return;
       }
 
-      if (normalized.includes("simulasikan penugasan")) {
-        onAssignTechnician();
+      if (normalized === "cek tiket" || normalized === "cek status tiket") {
+        appendTicketTracker();
+        setChatStage("ticket-tracking");
+        setQuickReplies(["Cek Status Tiket", "Laporkan Masalah Internet"]);
         setIsTyping(false);
         return;
       }
 
-      if (normalized.includes("simulasikan pemulihan")) {
-        onRestoreService();
+      if (normalized.startsWith("pilih tiket")) {
+        appendTicketTracker();
+        setChatStage("ticket-tracking");
+        setQuickReplies(["Cek Status Tiket", "Laporkan Masalah Internet"]);
+        setIsTyping(false);
+        return;
+      }
+
+      if (normalized === "cek insiden area") {
+        appendIncidentCard();
+        setQuickReplies(menuQuickReplies);
+        setIsTyping(false);
+        return;
+      }
+
+      if (normalized === "hubungi customer service") {
+        appendAssistantText(
+          "Baik. Untuk bantuan lanjutan, petugas layanan dapat melanjutkan laporan Anda. Tiket aktif tetap tersedia di perjalanan layanan.",
+        );
+        setQuickReplies(menuQuickReplies);
+        setIsTyping(false);
+        return;
+      }
+
+      if (chatStage === "service-selection") {
+        if (
+          normalized === "myrepublic fiber" ||
+          normalized === "myrepublic air"
+        ) {
+          const service =
+            normalized === "myrepublic fiber"
+              ? "MyRepublic Fiber"
+              : "MyRepublic Air";
+          setSelectedService(service);
+          setChatStage("diagnosis");
+          setDiagnosticContext({
+            category: null,
+            stage: "idle",
+            attempts: 0,
+          });
+          setQuickReplies(issueQuickReplies);
+          appendAssistantText(
+            `Baik, layanan ${service} dipilih. Pilih kondisi yang paling sesuai.`,
+          );
+        } else {
+          appendAssistantText(
+            "Silakan pilih MyRepublic Fiber atau MyRepublic Air.",
+          );
+          setQuickReplies(serviceQuickReplies);
+        }
+        setIsTyping(false);
+        return;
+      }
+
+      if (normalized === "buat tiket") {
+        onCreateTicket(
+          "Koneksi Internet",
+          "Panduan dasar belum mengatasi kendala internet.",
+          selectedService ?? "MyRepublic Fiber",
+        );
+        setChatStage("ticket-tracking");
+        setQuickReplies(["Cek Status Tiket", "Laporkan Masalah Internet"]);
         setIsTyping(false);
         return;
       }
@@ -283,20 +513,7 @@ export function ChatWindow({
         trimmedContent,
       );
 
-      setMessages((current) => [
-        ...current,
-        {
-          id: `assistant-${Date.now()}`,
-          conversationId: "demo-conversation",
-          sender: "assistant",
-          content: result.response,
-          timestamp: new Date().toLocaleTimeString("id-ID", {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-          messageType: "text",
-        },
-      ]);
+      appendAssistantText(result.response);
       setDiagnosticContext(result.context);
       setQuickReplies(result.quickReplies);
       setIsTyping(false);
@@ -326,6 +543,64 @@ export function ChatWindow({
 
           {messages.map((message) => {
             const isCustomer = message.sender === "customer";
+            if (
+              message.messageType === "ticket-selection" &&
+              ticket &&
+              !isCustomer
+            ) {
+              return (
+                <div key={message.id} className="flex justify-start">
+                  <TicketSelectionMessage
+                    ticket={ticket}
+                    onSelect={(ticketId) =>
+                      sendMessage(`Pilih tiket ${ticketId}`)
+                    }
+                  />
+                </div>
+              );
+            }
+
+            if (
+              message.messageType === "ticket-tracker" &&
+              ticket &&
+              !isCustomer
+            ) {
+              return (
+                <div key={message.id} className="flex justify-start">
+                  <TicketTrackingMessage ticket={ticket} />
+                </div>
+              );
+            }
+
+            if (
+              message.messageType === "incident-card" &&
+              message.incidentId &&
+              !isCustomer
+            ) {
+              const incident = demoIncidents.find(
+                (item) => item.id === message.incidentId,
+              );
+              if (incident) {
+                return (
+                  <div key={message.id} className="flex justify-start">
+                    <IncidentCardMessage incident={incident} />
+                  </div>
+                );
+              }
+            }
+
+            if (
+              message.messageType === "technician-card" &&
+              ticket?.technician &&
+              !isCustomer
+            ) {
+              return (
+                <div key={message.id} className="flex justify-start">
+                  <TechnicianCardMessage ticket={ticket} />
+                </div>
+              );
+            }
+
             return (
               <div
                 key={message.id}
